@@ -97,6 +97,42 @@ TEST(Decisions, PairingDiscoveryInvalidWrongDestination) {
       << "a discovery response addressed to a different controller must not be accepted as ours";
 }
 
+// Issue #16. An actuator that is already enrolled ignores the plain 0x28 broadcast and answers
+// only the HMAC-authenticated 0x2A, with a 0x2B whose payload is byte-for-byte the layout of a
+// 0x29. Measured on a Sunea io on 2026-08-11:
+//
+//   0x29 (unenrolled):  D1 00 D1 D4 FF B5 9D AE 29 04 00 B5 9D AE 02 DC 08 7D
+//   0x2B (enrolled):    D1 00 D1 D4 FF B5 9D AE 2B 04 00 B5 9D AE 02 DC 81 8B
+//
+// Classifying the 0x2B as INVALID threw away a complete device announcement and reported
+// invalid_response, leaving the user with no YAML — the symptom in the issue.
+TEST(Decisions, PairingDiscoveryAcceptsAuthenticatedResponseAsAlreadyEnrolled) {
+  const IoFrame enrolled_response = make_frame(DST_ID, OWN_ID, CMD_DISCOVER_SPE_RESP, 2);
+
+  EXPECT_EQ(decisions::classify_pairing_discovery_response(enrolled_response, OWN_ID),
+            decisions::PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED)
+      << "a 0x2B addressed to this controller proves the device holds our key and must be accepted";
+}
+
+TEST(Decisions, PairingDiscoveryAuthenticatedResponseForSomeoneElseIsInvalid) {
+  // The destination check applies to 0x2B exactly as it does to 0x29: 0x2A also goes out to a
+  // shared address, so another controller's device may answer inside our window.
+  const IoFrame enrolled_elsewhere = make_frame(DST_ID, FOREIGN_ID, CMD_DISCOVER_SPE_RESP, 2);
+
+  EXPECT_EQ(decisions::classify_pairing_discovery_response(enrolled_elsewhere, OWN_ID),
+            decisions::PairingDiscoveryDisposition::INVALID)
+      << "a 0x2B addressed to a different controller says nothing about our own enrolment";
+}
+
+TEST(Decisions, PairingDiscoveryAcceptedCoversBothSuccessDispositions) {
+  // The orchestrator branches on this helper rather than on ACCEPT alone; if it ever stopped
+  // covering ACCEPT_ALREADY_ENROLLED the 0x2B path would silently regress to invalid_response.
+  EXPECT_TRUE(decisions::pairing_discovery_accepted(decisions::PairingDiscoveryDisposition::ACCEPT));
+  EXPECT_TRUE(decisions::pairing_discovery_accepted(decisions::PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED));
+  EXPECT_FALSE(decisions::pairing_discovery_accepted(decisions::PairingDiscoveryDisposition::INVALID));
+  EXPECT_FALSE(decisions::pairing_discovery_accepted(decisions::PairingDiscoveryDisposition::NO_RESPONSE));
+}
+
 // ========================================================================================
 // Pairing key challenge classification
 // ========================================================================================

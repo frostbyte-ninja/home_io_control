@@ -36,9 +36,19 @@ enum class ExchangeFinalResponseDisposition : uint8_t {
 /// @brief Disposition during pairing discovery phase.
 enum class PairingDiscoveryDisposition : uint8_t {
   NO_RESPONSE,  ///< No packets received on the channel within timeout.
-  INVALID,      ///< Packets seen but none were valid discovery (0x29) frames.
-  ACCEPT,       ///< Valid discovery response received.
+  INVALID,      ///< Packets seen but none were valid discovery frames.
+  ACCEPT,       ///< Valid discovery response (0x29) from an unenrolled device.
+  /// Valid authenticated discovery response (0x2B) — the device is already enrolled with
+  /// this hub and holds its system key, so the key exchange is unnecessary and would be
+  /// refused. Distinct from ACCEPT so the caller can skip straight to registration.
+  ACCEPT_ALREADY_ENROLLED,
 };
+
+/// True for both dispositions that carry a usable device: 0x29 and 0x2B have identical
+/// payload layouts, so parse_device_from_discovery() handles either one unchanged.
+inline bool pairing_discovery_accepted(PairingDiscoveryDisposition disp) {
+  return disp == PairingDiscoveryDisposition::ACCEPT || disp == PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED;
+}
 
 /// @brief Disposition during pairing key-challenge phase.
 enum class PairingKeyChallengeDisposition : uint8_t {
@@ -107,7 +117,7 @@ inline ExchangeFinalResponseDisposition classify_exchange_final_response(const I
 
 // == Pairing discovery & key-challenge classification ==
 
-/// Decide if a frame is a valid discovery response (0x29) during pairing.
+/// Decide if a frame is a valid discovery response (0x29 or 0x2B) during pairing.
 ///
 /// Only the destination is checked, not the source: the discovery request goes out to a
 /// shared broadcast address, so a response arriving during the same window may be a device
@@ -116,14 +126,34 @@ inline ExchangeFinalResponseDisposition classify_exchange_final_response(const I
 /// both possible and sufficient to reject it. The source can't be checked here — the device's
 /// node ID is exactly what discovery exists to learn, so there is nothing yet to compare it to.
 ///
+/// Two commands qualify, because a device answers on exactly one of them depending on whether
+/// it is already enrolled:
+///
+///   - `0x29` (CMD_DISCOVER_RESP) answers the plain `0x28` broadcast. Only a device with no
+///     key, or with this hub's key, answers it at all — the manufacturer states this for the
+///     external AutoScan, and it matches measurement.
+///   - `0x2B` (CMD_DISCOVER_SPE_RESP) answers the HMAC-authenticated `0x2A`. An enrolled
+///     device answers *only* this one; it ignores `0x28` entirely. Measured 2026-08-11: with
+///     the hub's system key replaced by an unrelated one, three `0x2A` probes drew total
+///     silence from the same actuator that answered in 447 ms under the real key. The device
+///     verifies the HMAC, so a `0x2B` is proof it already holds this hub's key.
+///
+/// Treating `0x2B` as INVALID — as this function used to — is the defect behind issue #16: a
+/// device that has already completed pairing announces itself in full, and the hub throws the
+/// announcement away and reports `invalid_response` with no YAML for the user to paste.
+///
 /// @param candidate      Parsed IoFrame.
 /// @param controller_id  Node ID of this controller (expected destination).
-/// @return ACCEPT if the command is CMD_DISCOVER_RESP and addressed to this controller; INVALID otherwise.
+/// @return ACCEPT for 0x29, ACCEPT_ALREADY_ENROLLED for 0x2B, INVALID otherwise.
 inline PairingDiscoveryDisposition classify_pairing_discovery_response(const IoFrame &candidate,
                                                                        const uint8_t controller_id[NODE_ID_SIZE]) {
-  return candidate.cmd == CMD_DISCOVER_RESP && std::memcmp(candidate.dst, controller_id, NODE_ID_SIZE) == 0
-             ? PairingDiscoveryDisposition::ACCEPT
-             : PairingDiscoveryDisposition::INVALID;
+  if (std::memcmp(candidate.dst, controller_id, NODE_ID_SIZE) != 0)
+    return PairingDiscoveryDisposition::INVALID;
+  if (candidate.cmd == CMD_DISCOVER_RESP)
+    return PairingDiscoveryDisposition::ACCEPT;
+  if (candidate.cmd == CMD_DISCOVER_SPE_RESP)
+    return PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED;
+  return PairingDiscoveryDisposition::INVALID;
 }
 
 /// Decide if a frame is a valid key-challenge (0x3C) during pairing key exchange.

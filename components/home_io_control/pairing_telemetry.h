@@ -61,6 +61,10 @@ enum class PairingOutcome : uint8_t {
   INVALID_RESPONSE,     ///< Discovery saw traffic but nothing valid.
   KEY_EXCHANGE_FAILED,  ///< Discovery succeeded but the key exchange did not complete.
   CONFIG_FAILED,        ///< Key exchange succeeded but SetConfig1 failed (still counted as paired).
+  /// The device answered the authenticated discovery (0x2A → 0x2B), proving it already holds
+  /// this hub's system key. No key exchange was run because none is needed. Counted as a
+  /// success: the device is registered and the YAML snippet is emitted, exactly as for PAIRED.
+  ALREADY_PAIRED,
 };
 
 /// @brief Fixed-size per-attempt telemetry recorder for the pairing flow.

@@ -43,6 +43,8 @@ const char *outcome_name(PairingOutcome outcome) {
       return "key_exchange_failed";
     case PairingOutcome::CONFIG_FAILED:
       return "config_failed";
+    case PairingOutcome::ALREADY_PAIRED:
+      return "already_paired";
     case PairingOutcome::NONE:
     default:
       return "none";

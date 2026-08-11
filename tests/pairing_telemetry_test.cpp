@@ -40,6 +40,19 @@ IoFrame build_discovery_response(const uint8_t src[3], const uint8_t dst[3]) {
   return f;
 }
 
+/// Build the 0x2B an already-enrolled device sends in reply to the authenticated 0x2A.
+/// Same payload layout as the 0x29 above — that is not an assumption, it is what the wire
+/// showed on a Sunea io: the two frames differed only in the command byte and the CRC.
+IoFrame build_authenticated_discovery_response(const uint8_t src[3], const uint8_t dst[3]) {
+  IoFrame f{};
+  init_frame(f, true, true, true, false);
+  set_dst(f, dst);
+  set_src(f, src);
+  uint8_t payload[DEVICE_METADATA_SIZE] = {0x00, 0x01};  // ROLLER_SHUTTER, subtype 1
+  set_cmd(f, CMD_DISCOVER_SPE_RESP, payload, sizeof(payload));
+  return f;
+}
+
 IoFrame build_key_challenge(const uint8_t src[3], const uint8_t dst[3], const uint8_t challenge[6]) {
   IoFrame f{};
   init_frame(f, true, false, false, false);
@@ -286,6 +299,35 @@ TEST(PairingTelemetry, HappyPathReportsPairedOutcomeAndPairedDevice) {
 
   const std::string result = telemetry.result_sensor_string();
   EXPECT_EQ(result.rfind("v1; outcome=paired;", 0), 0u) << result;
+}
+
+// Issue #16. An enrolled actuator answers only the authenticated 0x2A, with a 0x2B. Since it
+// demonstrably holds this hub's key (it could not have produced a valid answer otherwise), the
+// key exchange is skipped: no 0x31/0x3C/0x32/0x33 is queued below, and pairing must still
+// succeed. Before the fix this reported invalid_response and registered nothing.
+TEST(PairingTelemetry, AuthenticatedDiscoveryResponseRegistersDeviceWithoutKeyExchange) {
+  TestableComponent comp;
+  comp.initialized_ = true;
+  MockRadio radio;
+  comp.radio_ = &radio;
+  memcpy(comp.node_id_, test::OWN_ID, NODE_ID_SIZE);
+  memcpy(comp.system_key_, test::TEST_SYSTEM_KEY, AES_KEY_SIZE);
+
+  const uint8_t device_bytes[NODE_ID_SIZE] = {test::DST_ID[0], test::DST_ID[1], test::DST_ID[2]};
+  radio.queue_rx(frame_to_rx_packet(build_authenticated_discovery_response(device_bytes, comp.node_id_)));
+  radio.queue_rx(frame_to_rx_packet(build_set_config1_resp(device_bytes, comp.node_id_)));
+
+  ASSERT_TRUE(comp.discover_and_pair()) << "a 0x2B proves the device holds our key, so pairing is already complete";
+
+  const PairingTelemetry &telemetry = comp.pairing_telemetry();
+  EXPECT_EQ(telemetry.outcome(), PairingOutcome::ALREADY_PAIRED);
+  EXPECT_EQ(telemetry.phase(), pairing::PairingState::COMPLETE);
+  ASSERT_TRUE(telemetry.has_paired_device());
+  EXPECT_EQ(memcmp(telemetry.paired_node_id(), device_bytes, NODE_ID_SIZE), 0)
+      << "the device from the 0x2B must be registered, not discarded";
+
+  const std::string result = telemetry.result_sensor_string();
+  EXPECT_EQ(result.rfind("v1; outcome=already_paired;", 0), 0u) << result;
 }
 
 TEST(PairingTelemetry, DiscoveryTimeoutReportsNoResponseOutcome) {

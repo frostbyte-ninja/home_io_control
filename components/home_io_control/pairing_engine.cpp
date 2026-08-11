@@ -44,6 +44,7 @@ void log_discovery_diagnostic(decisions::PairingDiscoveryDisposition disp) {
       ESP_LOGW(TAG, "No valid discovery response received");
       break;
     case decisions::PairingDiscoveryDisposition::ACCEPT:
+    case decisions::PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED:
       break;
   }
 }
@@ -134,13 +135,17 @@ decisions::PairingDiscoveryDisposition PairingEngine::wait_for_discovery_respons
   const uint32_t hop_slice_ms = radio_()->discovery_hop_slice_ms(*tuning_);
   static constexpr uint32_t PREAMBLE_DWELL_MS = 15;
 
-  auto try_accept = [&]() {
+  // Returns the classification rather than a bool: 0x29 and 0x2B are both accepted, but the
+  // caller has to know which one arrived — a 0x2B means the device already holds our key and
+  // the key exchange must be skipped. Collapsing that to a bool here is what kept the 0x2B
+  // fix in classify_pairing_discovery_response() from having any effect (issue #16).
+  auto classify_captured = [&]() {
     if (!parse(packet.data, packet.len, response_frame))
-      return false;
-    const bool accepted = decisions::classify_pairing_discovery_response(response_frame, node_id_) ==
-                          decisions::PairingDiscoveryDisposition::ACCEPT;
-    this->record_discovery_rx_telemetry_(response_frame, accepted, radio_()->get_last_capture().rssi_dbm);
-    return accepted;
+      return decisions::PairingDiscoveryDisposition::INVALID;
+    const auto disp = decisions::classify_pairing_discovery_response(response_frame, node_id_);
+    this->record_discovery_rx_telemetry_(response_frame, decisions::pairing_discovery_accepted(disp),
+                                         radio_()->get_last_capture().rssi_dbm);
+    return disp;
   };
 
   bool saw_traffic = false;
@@ -149,8 +154,8 @@ decisions::PairingDiscoveryDisposition PairingEngine::wait_for_discovery_respons
     const uint32_t slice = std::min((uint32_t) (deadline - millis()), hop_slice_ms);
     if (radio_()->wait_for_packet(packet, slice)) {
       saw_traffic = true;
-      if (try_accept())
-        return decisions::PairingDiscoveryDisposition::ACCEPT;
+      if (const auto disp = classify_captured(); decisions::pairing_discovery_accepted(disp))
+        return disp;
       if ((int32_t) (deadline - millis()) > 0 && !radio_()->is_preamble_detected() && !radio_()->is_sync_detected()) {
         engine_.hop_frequency();
         this->telemetry_.record_hop();
@@ -167,8 +172,8 @@ decisions::PairingDiscoveryDisposition PairingEngine::wait_for_discovery_respons
     const uint32_t ext = std::min((uint32_t) (deadline - millis()), PREAMBLE_DWELL_MS);
     if (radio_()->wait_for_packet(packet, ext)) {
       saw_traffic = true;
-      if (try_accept())
-        return decisions::PairingDiscoveryDisposition::ACCEPT;
+      if (const auto disp = classify_captured(); decisions::pairing_discovery_accepted(disp))
+        return disp;
     }
   }
   return saw_traffic ? decisions::PairingDiscoveryDisposition::INVALID
@@ -364,7 +369,7 @@ decisions::PairingDiscoveryDisposition PairingEngine::run_discovery_phase_(pairi
       engine_.record_debug(pairing_stage_name(context.state), attempt, false);
       this->telemetry_.set_phase(context.state);
       auto result = wait_for_discovery_response_(tuning_->pairing_discovery_wait_ms, context.packet, context.rx);
-      if (result == decisions::PairingDiscoveryDisposition::ACCEPT) {
+      if (decisions::pairing_discovery_accepted(result)) {
         parse_device_from_discovery(context.rx, context.device, context.device_id);
         context.discovery_metadata_complete = context.rx.data_len >= DEVICE_METADATA_SIZE;
         return result;
@@ -493,7 +498,7 @@ bool PairingEngine::discover_and_pair() {
 
   // Phase 1: Discovery
   auto disc_disp = run_discovery_phase_(context);
-  if (disc_disp != decisions::PairingDiscoveryDisposition::ACCEPT) {
+  if (!decisions::pairing_discovery_accepted(disc_disp)) {
     log_discovery_diagnostic(disc_disp);
     this->finish_pairing_attempt_(disc_disp == decisions::PairingDiscoveryDisposition::INVALID
                                       ? PairingOutcome::INVALID_RESPONSE
@@ -501,28 +506,50 @@ bool PairingEngine::discover_and_pair() {
     return false;
   }
 
-  // Phase 2: Key exchange — retry up to the configured number of times.
-  bool key_exchanged = false;
-  for (int ke_attempt = 0; ke_attempt < tuning_->pairing_key_exchange_retries; ke_attempt++) {
-    if (ke_attempt > 0) {
-      ESP_LOGI(TAG, "Retrying key exchange (attempt %d/%u)...", ke_attempt + 1, tuning_->pairing_key_exchange_retries);
-      App.feed_wdt();
-      delay(EXCHANGE_RETRY_DELAY_MS);
-    }
-    if (run_key_exchange_phase_(context)) {
-      key_exchanged = true;
-      break;
-    }
+  // A 0x2B answer means the device verified an HMAC computed under this hub's system key, so it
+  // already holds that key and phase 2 has nothing left to do. Re-running it is not merely
+  // redundant: an enrolled device refuses a fresh key transfer, which is how issue #16 presents
+  // — pairing that has in fact completed gets reported as a failure.
+  const bool already_enrolled = disc_disp == decisions::PairingDiscoveryDisposition::ACCEPT_ALREADY_ENROLLED;
+  if (already_enrolled) {
+    ESP_LOGI(TAG,
+             "Device %s answered the authenticated discovery (0x2B), so it already holds this hub's system key. "
+             "Skipping the key exchange and registering it directly.",
+             context.device_id.c_str());
   }
-  if (!key_exchanged) {
-    this->finish_pairing_attempt_(PairingOutcome::KEY_EXCHANGE_FAILED);
-    return false;
+
+  // Phase 2: Key exchange — retry up to the configured number of times.
+  if (!already_enrolled) {
+    bool key_exchanged = false;
+    for (int ke_attempt = 0; ke_attempt < tuning_->pairing_key_exchange_retries; ke_attempt++) {
+      if (ke_attempt > 0) {
+        ESP_LOGI(TAG, "Retrying key exchange (attempt %d/%u)...", ke_attempt + 1,
+                 tuning_->pairing_key_exchange_retries);
+        App.feed_wdt();
+        delay(EXCHANGE_RETRY_DELAY_MS);
+      }
+      if (run_key_exchange_phase_(context)) {
+        key_exchanged = true;
+        break;
+      }
+    }
+    if (!key_exchanged) {
+      this->finish_pairing_attempt_(PairingOutcome::KEY_EXCHANGE_FAILED);
+      return false;
+    }
   }
 
   // Phase 3: Final configuration — best-effort SetConfig1. Pairing proceeds either way; the
   // result only affects which outcome telemetry reports (PAIRED vs. CONFIG_FAILED).
   const bool config_ok = finalize_pairing_configuration_(context);
-  const PairingOutcome outcome = config_ok ? PairingOutcome::PAIRED : PairingOutcome::CONFIG_FAILED;
+  PairingOutcome outcome = config_ok ? PairingOutcome::PAIRED : PairingOutcome::CONFIG_FAILED;
+  if (already_enrolled)
+    outcome = PairingOutcome::ALREADY_PAIRED;
+
+  // Distinguishes the two success messages below. Both register the device and emit the same
+  // YAML; only the sentence differs, because "paired successfully" would be misleading for a
+  // device that was already paired before the button was pressed.
+  const char *const success_lead = already_enrolled ? "was already paired with this hub" : "paired successfully";
 
   context.state = pairing::PairingState::REGISTER_DEVICE;
   engine_.record_debug(pairing_stage_name(context.state), 1, true);
@@ -540,10 +567,10 @@ bool PairingEngine::discover_and_pair() {
   if (platform == nullptr) {
     if (context.discovery_metadata_complete) {
       ESP_LOGW(TAG,
-               "Device %s paired successfully, but this repo does not yet expose an ESPHome platform for type=%s "
+               "Device %s %s, but this repo does not yet expose an ESPHome platform for type=%s "
                "class=%s subtype=%u.",
-               context.device_id.c_str(), type_diag.c_str(), device_capability_class_name(context.device.type),
-               context.device.subtype);
+               context.device_id.c_str(), success_lead, type_diag.c_str(),
+               device_capability_class_name(context.device.type), context.device.subtype);
       ESP_LOGW(TAG,
                "No ready-to-paste YAML was generated. If you want to experiment manually, choose the most likely "
                "platform and set io_device_type: %s.",
@@ -552,9 +579,9 @@ bool PairingEngine::discover_and_pair() {
                     "can be added.");
     } else {
       ESP_LOGW(TAG,
-               "Device %s paired successfully, but the discovery response did not include type/subtype "
+               "Device %s %s, but the discovery response did not include type/subtype "
                "metadata, so the platform (cover/light/switch/lock) can't be determined automatically.",
-               context.device_id.c_str());
+               context.device_id.c_str(), success_lead);
       ESP_LOGI(TAG, "Add this to your YAML once you know what kind of device it is:\n%s",
                build_incomplete_metadata_snippet(context.device_id).c_str());
       ESP_LOGW(TAG, "Please file a GitHub issue with the pairing log and device model so this discovery edge case can "
@@ -577,7 +604,7 @@ bool PairingEngine::discover_and_pair() {
   }
 
   ESP_LOGI(TAG,
-           "Device %s paired successfully! Add this to your YAML:\n"
+           "Device %s %s! Add this to your YAML:\n"
            "  %s:\n"
            "  - platform: home_io_control\n"
            "    name: \"My Device\"\n"
@@ -585,8 +612,8 @@ bool PairingEngine::discover_and_pair() {
            "    io_device_type: %s\n"
            "%s"
            "%s",
-           context.device_id.c_str(), platform, context.device_id.c_str(), type_yaml.c_str(), subtype_line.c_str(),
-           extra_lines.c_str());
+           context.device_id.c_str(), success_lead, platform, context.device_id.c_str(), type_yaml.c_str(),
+           subtype_line.c_str(), extra_lines.c_str());
 
   if (!context.discovery_metadata_complete) {
     ESP_LOGW(TAG, "This device did not report a subtype during discovery, so io_subtype was omitted. The controller "
