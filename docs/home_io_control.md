@@ -11,7 +11,7 @@ Key concepts:
 - **Node ID**: Every participant on the radio network has a unique 3-byte address (e.g., `C0FFEE`). You choose one for your controller and each device has one factory-assigned.
 - **System key**: A 16-byte AES key shared between the controller and all paired devices. Commands that change device state (open, close, set position) are authenticated with this key using a challenge-response exchange.
 - **Frequency hopping**: The controller hops between three 868 MHz channels (~2.7 ms per channel) while idle, listening for incoming status updates.
-- **Pairing**: Before a device can be controlled, it must be paired — the controller transmits the system key to the device over a short encrypted exchange. The device must be in pairing mode (PROG button) during this step.
+- **Pairing**: Before a device can be controlled, it must be paired — the controller transmits the system key to the device over a short encrypted exchange. A device only accepts this while it holds no key, and only after a **double power interruption** puts it into the scan window; a device that already holds this controller's key skips the exchange entirely and is recognised on the spot. See [Pairing Workflow](#pairing-workflow).
 - **YAML as source of truth**: Device type and subtype live in the YAML config. Cover inversion can be forced with `invert_position`, otherwise the controller falls back to the learned device profile. Pairing prints a ready-to-paste YAML snippet in the logs when enough metadata is known.
 - **Automatic status polling**: After a command (or overheard remote activity) the controller polls the affected device until it reports a stable position, within a bounded window; an optional per-entity `status_poll_interval` sets the follow-up cadence. Devices can also push unsolicited status updates, which the controller authenticates and processes automatically.
 
@@ -622,6 +622,17 @@ Every device-bound platform also automatically generates three per-device diagno
 - **`<Entity Name> Exchange Failures`** (count): a cumulative count of outbound exchanges to this device (position/tilt/status/name requests) that received no valid response at all. Zero is a meaningful, always-published value here — it does not mean "unknown" the way it would for RSSI or Last Contact. A rising count on an otherwise-working device points at a marginal RF link (weak signal, interference, distance) worth investigating with the RSSI sensor above.
 - RSSI and Exchange Failures update only when the hub actually processes a frame or exchange for that device — no background timers exist just to refresh them. Last Contact is the exception: it also republishes once a minute on its own heartbeat so it can count up while the device is quiet (see above).
 
+> **These three are currently the only way to notice a device that has gone away.** A factory
+> reset gives an actuator a new node ID, so the `io_device_id` in your YAML stops matching
+> anything — and the entity does not become unavailable. It keeps reporting the last position
+> the hub optimistically assumed, which looks entirely healthy, while every command silently
+> fails. Measured side by side, a live device and one that had been renamed away were
+> indistinguishable on the cover entity itself: both `open`, both `100%`, both `idle`. Only
+> these sensors told them apart — `Last Contact` and `RSSI` unavailable, `Exchange Failures`
+> climbing. `Active Issue` stays empty, correctly: it reports reasons the *device* sent back,
+> and a device that no longer exists sends nothing. If you have reset or replaced an actuator,
+> enable these three and check them.
+
 Example custom-lambda pattern:
 
 ```yaml
@@ -636,20 +647,90 @@ lambda: |-
 
 ## Pairing Workflow
 
-1. Choose a controller `node_id` (any unique 6-character hex string) and `system_key` (32-character hex string). Keep these consistent across firmware updates.
+**Setup**, once per controller:
+
+1. Choose a controller `node_id` (any unique 6-character hex string) and `system_key` (32-character hex string). Keep these consistent across firmware updates — changing them does not un-pair anything, it just makes the controller unrecognisable to devices that already hold the old key.
 2. Flash the firmware with at least the `home_io_control:` hub and a `button:` entity configured.
-3. Put exactly **one** target device into pairing mode by pressing its PROG button. The pairing window is short — typically a few seconds.
-4. Press the **Discover & Pair** button entity in Home Assistant within that window.
-5. Watch the ESPHome logs. On success you will either get a ready-to-paste YAML snippet with `io_device_id`, `io_device_type`, and `io_subtype`, or a follow-up message explaining why a snippet could not be generated.
-6. Copy `io_device_type` and `io_subtype` from the log snippet and add them, together with `io_device_id`, to the appropriate `cover:`, `light:`, `lock:`, or `switch:` entry in your YAML. If the log uses a raw numeric type such as `0x11`, keep that exact value in YAML.
-7. Reflash with the updated YAML. The entity will appear in Home Assistant and the controller will begin polling the device for status.
-8. If pairing reports that the type is unsupported or that discovery metadata was incomplete, follow the log guidance and please file a GitHub issue with the raw type/subtype, device model, and pairing log so support can be added.
 
-**Tips:**
+Then work through the three steps below **in order**. They escalate from harmless to
+destructive, and most devices are done after step 1. Do not start with a factory reset: the
+common case is a device that is already paired, and resetting it costs you its end limits,
+its node ID, and a full re-commissioning for nothing.
 
-- Press the device's PROG button first, then press "Discover & Pair" in Home Assistant within 2–3 seconds. The device's pairing window is time-limited.
-- The controller retries discovery up to 3 times per button press. If pairing fails on the first press, try again — the timing between PROG and Discover & Pair matters.
-- If a device in pairing mode does not respond to the default discovery command, use the `tuning:` block to experiment with alternate discovery commands and radio timings. See [Radio Diagnostics Tuning](radio_diagnostics.md).
+### Step 1 — Ask the hub what state the device is in
+
+Power the device and press **Discover & Pair**. The default discovery list is `0x28,0x2A`,
+which covers both cases, because the command a device answers depends on whether it already
+holds your key:
+
+| `Last Pairing Result` | What it means | What to do |
+|---|---|---|
+| `outcome=paired` | The device had no key and accepted yours. | Nothing more. Take the YAML snippet from the log. |
+| `outcome=already_paired` | It answered the authenticated `0x2A`, which it can only do with *your* system key. It was already paired — possibly by an earlier attempt that reported a failure. | Nothing more. Take the YAML snippet from the log. |
+| `outcome=no_response` / `invalid_response` | Either the device holds a *foreign* key (another hub, a TaHoma), or it has no end limits set, or it simply was not listening. | Go to step 2. |
+
+**Press two or three times before believing a negative.** Discovery is not perfectly reliable:
+measured on a Sunea io at stock settings, 6/8 attempts succeeded on an SX1262 and 5/5 on an
+SX1276. A single `no_response` is not evidence that the device is unreachable.
+
+### Step 2 — Trigger the AutoScan window (still non-destructive)
+
+A device with end limits and no key does not answer discovery just because it is powered. The
+manufacturer's precondition for an external AutoScan is a **double power interruption**:
+
+```
+~3 s off  |  ~10 s on  |  ~3 s off  |  on
+```
+
+Then press **Discover & Pair**. The window is not as tight as it sounds: pairing succeeded
+both 8 s and **60 s** after power returned, so you have time to walk back to the keyboard.
+60 s is the longest interval tested, not the measured limit — the window may well be longer.
+
+If the device is standing at an end limit it acknowledges the sequence with a short up/down
+movement first; that movement is a useful liveness check, and **its absence means the end
+limits are gone** — which is also the fastest way to tell a commissioned actuator from a
+factory-fresh one without touching the remote.
+
+If that still finds nothing, try the `0x28,0x2A,0x2E` preset once via `pairing_discovery_commands`
+before going further. It costs one extra frame per attempt and covers devices that only listen
+on the alternate broadcast address.
+
+> **The PROG button is not part of this path.** PROG belongs to enrolling a *1W transmitter*
+> (a Situo, a Smoove) — a different mechanism. Pressing it does not open a 2W discovery window,
+> and if the hub sees a 1W remote pairing at the same time it will tell you so with the
+> `1w_traffic` advice code below. On a device with end limits and no key, pairing succeeded
+> here with no PROG press at all.
+
+### Step 3 — Factory reset (destructive, last resort)
+
+If step 2 is silent, the device either holds a foreign key or has no end limits. You cannot
+tell those apart over the air — but you can tell them apart practically: **if it still responds
+to its existing remote or TaHoma, it has end limits**, so the problem is the foreign key.
+
+A factory reset needs a **1W remote** and clears everything, including the end limits:
+
+1. Double power interruption as above.
+2. **Press and hold PROG** until you have seen **two** up/down movements — roughly 2 s and 5 s in.
+   Holding through the second one is what completes the reset; a short press produces only the
+   first and leaves an in-between state. Do not use a bidirectional (2W) transmitter for this.
+3. Re-commission with the 1W remote: learn mode (UP + DOWN together), check the direction, then
+   set the lower and upper end limits. Enrolling the remote with a short PROG press is *not*
+   required for the hub to pair.
+4. Double power interruption, then **Discover & Pair**.
+
+**A factory reset renames the device.** Its node ID changes, so any `io_device_id` already in
+your YAML is stale afterwards and its entity will silently stop working — see
+[Link Health](#link-health) for how to spot that.
+
+### After a successful pairing
+
+1. The log prints a ready-to-paste YAML snippet with `io_device_id`, `io_device_type`, and `io_subtype` — or, if the discovery response lacked metadata, a message explaining why a snippet could not be generated.
+2. Copy those fields into the appropriate `cover:`, `light:`, `lock:`, or `switch:` entry. If the log uses a raw numeric type such as `0x11`, keep that exact value.
+3. Reflash. The entity appears in Home Assistant and the controller begins polling the device for status.
+4. If pairing reports that the type is unsupported or that discovery metadata was incomplete, follow the log guidance and please file a GitHub issue with the raw type/subtype, device model, and pairing log so support can be added.
+
+If a device that should be discoverable still is not, use the `tuning:` block to experiment with
+alternate discovery commands and radio timings — see [Radio Diagnostics Tuning](radio_diagnostics.md).
 
 ### Diagnosing a failed pairing attempt
 
@@ -663,7 +744,7 @@ v1; outcome=paired; phase=complete; node=30E1F2; type=awning; attempts=1; lbt=0;
 
 | Field | Meaning |
 |-------|---------|
-| `outcome` | `paired`, `no_response`, `invalid_response`, `key_exchange_failed`, or `config_failed` (key exchange succeeded but the best-effort SetConfig1 step failed — still counted as paired). |
+| `outcome` | `paired`, `already_paired` (the device answered the authenticated discovery, proving it already holds this hub's key — counted as success, no key exchange was needed), `no_response`, `invalid_response`, `key_exchange_failed`, or `config_failed` (key exchange succeeded but the best-effort SetConfig1 step failed — still counted as paired). |
 | `phase` | The pairing state machine's furthest-reached stage. |
 | `node` / `type` | The paired device's node ID and type, or `-` if nothing was paired. |
 | `attempts` | Number of discovery command retries sent. |
@@ -673,7 +754,15 @@ v1; outcome=paired; phase=complete; node=30E1F2; type=awning; attempts=1; lbt=0;
 | `advice` | Comma-separated advisor codes (see below), or `none`. |
 
 This is intentionally a stable, parseable format (the `v1;` prefix is versioned) so it can be
-scripted against — e.g. an automation that alerts if `outcome` isn't `paired`.
+scripted against. Note there are **two** success values: an automation should treat both
+`paired` and `already_paired` as good and alert on anything else — testing for `paired` alone
+raises a false alarm every time the hub correctly recognises a device it had already paired.
+
+The sensor is a summary, not a substitute for the log. It carries `node` and `type`, but not
+`io_subtype` or `invert_position`, so the ready-to-paste YAML block cannot be reconstructed
+from it — that only appears in the ESPHome log, and only for whoever is streaming it at the
+time. Open the log **before** pressing Discover & Pair; pressing again is harmless and prints
+the snippet a second time.
 
 At the end of every attempt, the ESPHome log also gets a full human-readable summary (every
 TX/RX/RX_REJECT/LBT-defer/hop/phase event, in order) plus, when applicable, one or more
@@ -684,7 +773,7 @@ TX/RX/RX_REJECT/LBT-defer/hop/phase event, in order) plus, when applicable, one 
 | `1w_traffic` | A 1W remote is seen performing 1W pairing (CTRL0 1W bit set, broadcast to `00003F`, with a 1W pairing command byte) to the same device you're trying to pair. | The motor is **not** in 2W learning mode — a PROG press on a 1W remote does not enable 2W discovery. This is the issue #27 case: perform a Double Power Cut on the motor to force 2W learning mode, then retry. |
 | `channel_busy` | Listen-before-talk retries were exhausted (reached the configured max) and the same source was heard repeatedly during the wait. | The channel is being flooded by a repeating beacon (usually a nearby remote or sensor); discovery transmissions were delayed. Try again, or tune `lbt_max_retries`/`lbt_rssi_threshold_dbm` — see [Radio Diagnostics Tuning](radio_diagnostics.md). |
 | `foreign_controller` | A discovery response (0x29) was seen addressed to a node ID that isn't this controller's. | Another controller (e.g. TaHoma) is pairing the same device right now. Wait for it to finish, or make sure you're the only controller with the device in pairing mode. |
-| `rf_silent` | Nothing at all was heard on any channel during the whole discovery window. | Distinguishes "RF dead" (antenna, wiring, wrong channel/tuning) from "device just isn't in pairing mode" — check the antenna and radio tuning before re-pressing PROG. |
+| `rf_silent` | Nothing at all was heard on any channel during the whole discovery window. | Distinguishes "RF dead" (antenna, wiring, wrong channel/tuning) from "the device is not answering". Before suspecting the radio, rule out the far more common causes: the device holds a foreign key, or it needs the double power interruption from [step 2](#step-2--trigger-the-autoscan-window-still-non-destructive). Note that on a quiet band this code also fires when everything is working and the device simply did not answer that round — press again before drawing conclusions. |
 
 ## Key Extraction (Accept Foreign Pairing)
 

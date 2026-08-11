@@ -290,7 +290,7 @@ logger:
 ```
 
 2. Trigger the action that shows the problem.
-   For new devices, put the device into pairing mode, press the Discover & Pair button, and capture the log from the button press until the pairing flow finishes.
+   For new devices, follow the [pairing workflow](docs/home_io_control.md#pairing-workflow) — press Discover & Pair first to see what state the device reports, and only then escalate — and capture the log from the button press until the pairing flow finishes.
 
    A normal `-DIOHOME_FRAME_LOG` build never exposes your real system key: `CMD_KEY_TRANSFER`
    (0x32) payloads are always masked in frame logs (`[N bytes masked]`), regardless of this flag —

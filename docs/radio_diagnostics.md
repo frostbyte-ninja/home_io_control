@@ -140,7 +140,7 @@ your device may differ.
 | `lr1121_discovery_hop_slice_ms` | LR1121 | `200` | 50–500 ms | Per-channel dwell while hopping during discovery. |
 | `lbt_max_retries` | both | `5` | 0–10 | Listen-before-talk carrier-sense attempts before TX. |
 | `lbt_rssi_threshold_dbm` | both | `-90` | -95 to -70 dBm | RSSI below which the channel counts as free. |
-| `pairing_discovery_commands` | both | `["0x28"]` | ordered list of `0x28` / `0x2A` / `0x2E` | Which discovery command(s) to send, and in what order. |
+| `pairing_discovery_commands` | both | `["0x28","0x2A"]` | ordered list of `0x28` / `0x2A` / `0x2E` | Which discovery command(s) to send, and in what order. An unenrolled device answers `0x28`; one already enrolled with this hub answers only `0x2A`. |
 | `pairing_discovery_destination` | both | `auto` | `auto` / `0x00003B` / `0x00003F` | Address the discovery frames are sent to. |
 | `pairing_discovery_payload` | both | `none` | `none` / `0x00` | Optional payload byte (used by the alternate command). |
 | `pairing_discovery_low_power` | both | `false` | `true` / `false` | Sets the LOW_POWER flag in discovery frames. |
@@ -279,13 +279,32 @@ stops at the first device response.
   1W-triggered pairing mode (and their beacons) listen. Conventionally paired with payload
   `0x00` and `low_power` on.
 - `0x2A` — SPE / sub-device discovery. Authenticated with the configured `system_key`, so it
-  only helps a device that already shares that key. Sent to `0x00003B`.
+  only helps a device that already shares that key. Sent to `0x00003B`. Answered with a
+  `0x2B`, whose payload carries the same node ID, type and subtype a `0x29` would.
 
-*Observations:* for the devices tested here, plain `0x28` to `0x00003B` is what works — the
-alternate `0x2E` drew no response from them (but they already answer `0x28`). Full-featured
-controllers are known to broadcast all three commands throughout pairing, which is exactly why
-the combined presets exist: a device that ignores `0x28` may only be reachable via `0x2E`. In
-the Home Assistant UI the selector offers preset combinations (e.g. `0x28,0x2E`).
+*Observations:* the default is `0x28,0x2A`, because which one a device answers depends on
+something the hub cannot know in advance:
+
+| Device state | Answers `0x28`? | Answers `0x2A`? |
+|---|---|---|
+| No key, or this hub's key, and not yet linked to a controller | yes, with `0x29` | no — it cannot verify the HMAC without the key |
+| Already enrolled with this hub | **no, silently** | yes, with `0x2B` |
+| Holds a *foreign* key | no | no |
+
+The middle row is the one that cost time: an enrolled actuator ignores `0x28` completely, so
+sending `0x28` alone made an already-paired device look like a dead one. Measured across ~30
+attempts on a Sunea io, it never answered a single `0x28` and answered `0x2A` on roughly
+two thirds of them. The manufacturer states the same rule for the external AutoScan — it
+finds only devices *"die noch nicht mit dem Funksender verknüpft sind und noch keinen oder
+den gleichen Sicherheitsschlüssel besitzen"*.
+
+Broadcasting `0x2A` by default is safe: it carries an HMAC under this hub's `system_key`, and
+a control run with a deliberately wrong key drew silence from a device that answered in
+447 ms under the right one.
+
+The alternate `0x2E` drew no response from the devices tested here. Full-featured controllers
+are known to broadcast all three commands throughout pairing, which is why the combined
+presets exist: a device that ignores both `0x28` and `0x2A` may still be reachable via `0x2E`.
 
 #### `pairing_discovery_destination`
 
@@ -336,6 +355,15 @@ tuning parameters above — is the bottleneck. See `docs/home_io_control.md`'s "
 failed pairing attempt" section for the full field reference and the pairing-window traffic
 advisor's advice codes (`1w_traffic`, `channel_busy`, `foreign_controller`, `rf_silent`).
 
+> **Before tuning anything, rule out that the device is already paired.** A device already
+> enrolled with this hub stops answering the plain `0x28` broadcast entirely, so a pairing
+> attempt that only sends `0x28` reports `outcome=no_response` with `advice=rf_silent` —
+> advice that sends you after antennas and RF paths for a device that is sitting there
+> holding your system key. A field session lost roughly two hours to exactly this. The
+> default command list now includes `0x2A` for this reason: if the device is already
+> enrolled, the result reads `outcome=already_paired` and prints its YAML. Full protocol
+> evidence in [Issue #16 field investigation](issue_16_field_investigation.md).
+
 ## A suggested tuning plan
 
 If a device that should be in pairing mode does not pair with the defaults, work through the
@@ -344,7 +372,8 @@ is a general starting point, not a guarantee — different devices need differen
 
 1. **Baseline & identify the target.** Enable `ui_controls: true` and `DEBUG` logging, then press
    *Discover & Pair*. Confirm the hub transmits (`io_capture … stage=tx_frame`) and watch whether
-   any discovery response (`0x29`) comes back. While the device is in pairing mode, note whether
+   a discovery response comes back — `0x29` from an unenrolled device, `0x2B` from one already
+   enrolled with this hub. While the device is in pairing mode, note whether
    the *target device itself* transmits (by its own `src=` address) and to which `dst=` address —
    that address is your best clue for the following steps.
 
