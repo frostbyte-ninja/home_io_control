@@ -24,10 +24,40 @@
 #include "radio_interface.h"
 #include "radio_soft_phy.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace esphome {
 namespace home_io_control {
+
+/// @brief Convert a protocol-level preamble length in *bytes* into the *bit* count both
+/// software-PHY chips' `SetPacketParams` GFSK preamble field expects.
+///
+/// Every caller and tuning knob in this project states preambles in bytes (LONG_PREAMBLE = 1024
+/// bytes, SHORT_PREAMBLE = 8 bytes, `sx1262_response_preamble` = 64 bytes). That unit is correct
+/// for the SX1276, whose `RegPreambleMsb/Lsb` register is a byte count and which therefore writes
+/// the value straight through (radio_sx1276.cpp). The SX126x and LR11xx GFSK packet-parameter
+/// field is a *bit* count, so passing the same number through unconverted made every frame these
+/// two chips transmit carry an 8x too short preamble:
+///
+///   - LONG_PREAMBLE  → 128 bytes on air instead of 1024 (26.7 ms instead of 213 ms at 38.4 kbps)
+///   - response preamble 64 → 8 bytes; the tunable maximum of 256 → only 32 bytes
+///   - SHORT_PREAMBLE 8 → 1 byte, at/below the chip's own 8-bit preamble detector threshold
+///
+/// That matches GitHub issue #16: on SX1262 the long-preamble frames (0x28 discovery, 0x31
+/// key-init) are answered only after retries, while the frames sent with the response preamble
+/// (0x32 key transfer, 0x3D challenge response) are never answered at all — and raising
+/// `sx1262_response_preamble` to 96/128 didn't help, because those are still only 12/16 bytes
+/// on air.
+///
+/// @param preamble_bytes Preamble length in bytes (RadioTxConfig::preamble_len).
+/// @return Preamble length in bits, saturated to the 16-bit field width.
+inline uint16_t soft_phy_preamble_bits(uint16_t preamble_bytes) {
+  /// Widest value the chips' 16-bit preamble-length field can hold (8191 bytes on air).
+  static constexpr uint32_t SOFT_PHY_MAX_PREAMBLE_BITS = 0xFFFF;
+  const uint32_t bits = static_cast<uint32_t>(preamble_bytes) * BITS_PER_BYTE;
+  return static_cast<uint16_t>(std::min<uint32_t>(bits, SOFT_PHY_MAX_PREAMBLE_BITS));
+}
 
 /// Fixed raw-RX probe length: chosen from captures of 23-25 byte protocol frames after UART
 /// packing and CRC appending — the longest frame (25 bytes + 2 CRC) UART-packs to 34 raw bytes,
@@ -125,7 +155,8 @@ class SoftPhyDriverBase : public RadioDriver {
   /// Configure RX-specific packet parameters (preamble detector length, fixed probe length).
   virtual void set_rx_packet_params() = 0;
   /// Configure TX packet parameters for one outgoing UART-encoded frame.
-  /// @param preamble_len Preamble length in symbols, from the caller's RadioTxConfig.
+  /// @param preamble_len Preamble length in **bytes**, from the caller's RadioTxConfig. Both
+  ///   implementations convert to the chip's bit-denominated field via @ref soft_phy_preamble_bits.
   /// @param payload_len UART-encoded payload length in bytes.
   virtual void set_tx_packet_params(uint16_t preamble_len, uint8_t payload_len) = 0;
   /// Read the single raw RSSI byte (chip-specific opcode); formula is shared, see @ref read_rssi.

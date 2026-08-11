@@ -178,6 +178,13 @@ turnaround. In testing, already-paired devices locked onto 64 bytes reliably, bu
 devices often failed to decode 8/32/64-byte preambles and only succeeded with a very long
 preamble.
 
+*Unit note:* this value is a byte count, like every other preamble in this project. The SX126x
+`SetPacketParams` field it feeds is a *bit* count, so the driver multiplies by 8 on the way out.
+Builds before that conversion existed put only an eighth of the configured length on air — a
+`64` was really 8 bytes, and even the `256` maximum was only 32 — which is why raising this knob
+alone never fixed a stalled key exchange (GitHub issue #16). If you are comparing against logs
+from an older build, the numbers are not directly comparable.
+
 #### `sx1262_post_tx_settle_us`
 
 How long the SX1262 waits after transmitting before switching back to receive. Increase it when
@@ -229,7 +236,9 @@ per-channel dwell (~200 ms) because its shorter-preamble responses are harder to
 
 The LR1121 equivalents of the four SX1262 knobs above — same meaning, same defaults, same
 register-level reasoning (the LR1121's GFSK bandwidth encoding is register-identical to the
-SX1262's, and it needs the same standby→retune→RX hop cycle, no fast hop).
+SX1262's, and it needs the same standby→retune→RX hop cycle, no fast hop). The byte→bit preamble
+conversion noted under `sx1262_response_preamble` applies here too: LR11xx `SetPacketParams` takes
+the GFSK preamble in bits as well.
 
 *Observations:* the defaults were seeded from SX1262's validated values and are now confirmed
 working on real LR1121 hardware — authenticated open/close/stop exchanges complete reliably

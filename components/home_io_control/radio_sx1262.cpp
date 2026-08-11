@@ -113,11 +113,11 @@ void RadioSX1262::read_buffer_(uint8_t offset, uint8_t *data, uint8_t len) {
 
 // === Packet params helper ===
 
-void RadioSX1262::set_packet_params_(uint16_t preamble_len, uint8_t payload_len, uint8_t packet_type,
+void RadioSX1262::set_packet_params_(uint16_t preamble_bits, uint8_t payload_len, uint8_t packet_type,
                                      uint8_t crc_type) {
   uint8_t params[9] = {
-      (uint8_t) (preamble_len >> 8),   // Preamble length MSB
-      (uint8_t) preamble_len,          // Preamble length LSB
+      (uint8_t) (preamble_bits >> 8),  // Preamble length MSB (in BITS — see soft_phy_preamble_bits)
+      (uint8_t) preamble_bits,         // Preamble length LSB
       0x04,                            // Preamble detector: 8 bits (1 byte)
       SX1262_SYNC_WORD_PARAM_24_BITS,  // Sync word length: 24 bits (3 bytes)
       0x00,                            // Address comparison: off
@@ -130,6 +130,10 @@ void RadioSX1262::set_packet_params_(uint16_t preamble_len, uint8_t payload_len,
 }
 
 void RadioSX1262::set_rx_packet_params() {
+  // The preamble-length field below is a TX-only parameter — on RX the chip locks via the
+  // preamble *detector* (params[2]), so the 8 passed here is inert and deliberately left
+  // unconverted; only the TX path goes through soft_phy_preamble_bits().
+  //
   // The variable-size packet engine recovers a stable 15-byte boundary, but that boundary is
   // too short for a full software UART decode and buffer reads past it are not trustworthy.
   // Probe again with a fixed raw packet size that matches typical UART-packed 23-25 byte

@@ -195,18 +195,23 @@ class RadioSX1262 : public SoftPhyDriverBase {
   /// @copydoc SoftPhyDriverBase::set_frequency_register
   void set_frequency_register(uint32_t freq_hz) override;
   /// Configure packet parameters (preamble, payload length, CRC).
-  /// @param preamble_len Preamble length in symbols.
+  /// @param preamble_bits Preamble length in **bits** — the unit SetPacketParams itself uses.
+  ///   Callers holding a byte count must convert via @ref soft_phy_preamble_bits.
   /// @param payload_len Expected payload length.
   /// @param packet_type Fixed for GFSK.
   /// @param crc_type CRC configuration (off or on).
-  void set_packet_params_(uint16_t preamble_len, uint8_t payload_len, uint8_t packet_type, uint8_t crc_type);
+  void set_packet_params_(uint16_t preamble_bits, uint8_t payload_len, uint8_t packet_type, uint8_t crc_type);
   /// Apply the runtime bandwidth setting to the SX1262 modulation parameters.
   void write_modulation_params_();
   /// @copydoc SoftPhyDriverBase::set_rx_packet_params
   void set_rx_packet_params() override;
   /// @copydoc SoftPhyDriverBase::set_tx_packet_params
+  ///
+  /// `preamble_len` arrives in bytes; SetPacketParams wants bits — see @ref soft_phy_preamble_bits
+  /// for why that conversion is load-bearing (GitHub issue #16).
   void set_tx_packet_params(uint16_t preamble_len, uint8_t payload_len) override {
-    this->set_packet_params_(preamble_len, payload_len, SX1262_GFSK_PACKET_TYPE_KNOWN_LENGTH, SX1262_GFSK_CRC_OFF);
+    this->set_packet_params_(soft_phy_preamble_bits(preamble_len), payload_len, SX1262_GFSK_PACKET_TYPE_KNOWN_LENGTH,
+                             SX1262_GFSK_CRC_OFF);
   }
   /// @copydoc SoftPhyDriverBase::clear_irq_status
   void clear_irq_status(uint32_t irq_mask) override;

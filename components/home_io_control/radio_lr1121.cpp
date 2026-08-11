@@ -148,13 +148,13 @@ uint32_t RadioLR1121::read_irq_status_raw() {
 
 // === Packet params helper ===
 
-void RadioLR1121::set_packet_params_(uint16_t preamble_len, uint8_t payload_len, uint8_t packet_type,
+void RadioLR1121::set_packet_params_(uint16_t preamble_bits, uint8_t payload_len, uint8_t packet_type,
                                      uint8_t crc_type) {
   // Same 9-field shape as RadioSX1262::set_packet_params_ (design §3.2 step 7 gives the LR1121
   // field values as a direct match to the SX1262's), just written via the LR1121 opcode.
   uint8_t params[9] = {
-      (uint8_t) (preamble_len >> 8),    // Preamble length MSB
-      (uint8_t) preamble_len,           // Preamble length LSB
+      (uint8_t) (preamble_bits >> 8),   // Preamble length MSB (in BITS — see soft_phy_preamble_bits)
+      (uint8_t) preamble_bits,          // Preamble length LSB
       LR1121_PREAMBLE_DETECTOR_16_BIT,  // Preamble detector: 16 bits
       LR1121_SYNC_WORD_PARAM_24_BITS,   // Sync word length: 24 bits
       0x00,                             // Address comparison: off
@@ -171,6 +171,10 @@ void RadioLR1121::set_rx_packet_params() {
   // see its doc comment in radio_soft_phy_driver_base.h): the LR1121 gets the identical
   // treatment because the reasoning is about UART-packed frame sizes, not chip-specific
   // packet-engine behavior.
+  //
+  // The preamble-length field is TX-only — on RX the chip locks via the preamble *detector*, so
+  // the 8 passed here is inert and deliberately left unconverted; only the TX path goes through
+  // soft_phy_preamble_bits().
   this->set_packet_params_(8, SOFT_PHY_RX_PROBE_PACKET_LEN, LR1121_GFSK_PACKET_FIXED_LENGTH, LR1121_GFSK_CRC_OFF);
 }
 

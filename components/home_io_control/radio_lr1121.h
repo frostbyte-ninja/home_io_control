@@ -341,14 +341,20 @@ class RadioLR1121 : public SoftPhyDriverBase {
   /// Plain Hz, 32-bit — no PLL-step conversion needed on this chip.
   void set_frequency_register(uint32_t freq_hz) override;
   /// Configure GFSK packet parameters (preamble, payload length, CRC).
-  void set_packet_params_(uint16_t preamble_len, uint8_t payload_len, uint8_t packet_type, uint8_t crc_type);
+  /// @param preamble_bits Preamble length in **bits** — the unit SetPacketParams itself uses.
+  ///   Callers holding a byte count must convert via @ref soft_phy_preamble_bits.
+  void set_packet_params_(uint16_t preamble_bits, uint8_t payload_len, uint8_t packet_type, uint8_t crc_type);
   /// Apply the runtime bandwidth setting to the LR1121 modulation parameters.
   void write_modulation_params_();
   /// @copydoc SoftPhyDriverBase::set_rx_packet_params
   void set_rx_packet_params() override;
   /// @copydoc SoftPhyDriverBase::set_tx_packet_params
+  ///
+  /// `preamble_len` arrives in bytes; SetPacketParams wants bits — see @ref soft_phy_preamble_bits
+  /// for why that conversion is load-bearing (GitHub issue #16).
   void set_tx_packet_params(uint16_t preamble_len, uint8_t payload_len) override {
-    this->set_packet_params_(preamble_len, payload_len, LR1121_GFSK_PACKET_FIXED_LENGTH, LR1121_GFSK_CRC_OFF);
+    this->set_packet_params_(soft_phy_preamble_bits(preamble_len), payload_len, LR1121_GFSK_PACKET_FIXED_LENGTH,
+                             LR1121_GFSK_CRC_OFF);
   }
   /// @copydoc SoftPhyDriverBase::clear_irq_status
   void clear_irq_status(uint32_t irq_mask) override;
