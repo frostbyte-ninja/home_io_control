@@ -201,7 +201,7 @@ TEST(TuningDispatch, GetSelectValueMatchesOptionStrings) {
 
   // Defaults.
   EXPECT_EQ(comp.get_tuning_select_value("sx1262_rx_bandwidth"), "117.3");
-  EXPECT_EQ(comp.get_tuning_select_value("pairing_discovery_commands"), "0x28");
+  EXPECT_EQ(comp.get_tuning_select_value("pairing_discovery_commands"), "0x28,0x2A");
   EXPECT_EQ(comp.get_tuning_select_value("pairing_discovery_destination"), "auto");
   EXPECT_EQ(comp.get_tuning_select_value("pairing_discovery_payload"), "none");
   EXPECT_EQ(comp.get_tuning_select_value("pairing_discovery_low_power"), "Off");

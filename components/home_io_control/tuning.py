@@ -105,9 +105,10 @@ DISCOVERY_COMMAND_OPTIONS = {
 # selectable options; the C++ dispatch (update_tuning_select) parses them back into the vector.
 # Individual commands plus the Tahoma-style combinations (which send 0x28/0x2A/0x2E together).
 DISCOVERY_COMMAND_PRESETS = [
-    "0x28",  # default 2W discovery
+    "0x28,0x2A",  # default: covers unenrolled (0x28 -> 0x29) and enrolled (0x2A -> 0x2B) devices
+    "0x28",  # 2W discovery only; finds unenrolled devices, never already-paired ones
     "0x2E",  # alternate discovery (the most common thing to try for a stuck device)
-    "0x2A",  # SPE / sub-device discovery (niche)
+    "0x2A",  # authenticated discovery only; answers prove the device holds our system key
     "0x28,0x2E",  # both broadcasts
     "0x28,0x2A,0x2E",  # all three (Tahoma-style)
 ]

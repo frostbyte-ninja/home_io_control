@@ -28,8 +28,11 @@ TEST(TuningConfig, DefaultsMatchPlan) {
   EXPECT_EQ(cfg.lr1121_discovery_hop_slice_ms, 200);
   EXPECT_EQ(cfg.lbt_max_retries, 5);
   EXPECT_EQ(cfg.lbt_rssi_threshold_dbm, -90);
-  ASSERT_EQ(cfg.pairing_discovery_commands.size(), 1);
+  // 0x28 then 0x2A: a device answers exactly one of them depending on whether it is already
+  // enrolled, and the hub has no way to know which case it is in before asking.
+  ASSERT_EQ(cfg.pairing_discovery_commands.size(), 2);
   EXPECT_EQ(static_cast<uint8_t>(cfg.pairing_discovery_commands[0]), 0x28);
+  EXPECT_EQ(static_cast<uint8_t>(cfg.pairing_discovery_commands[1]), 0x2A);
   EXPECT_TRUE(cfg.pairing_discovery_destination_auto);
   EXPECT_FALSE(cfg.pairing_discovery_payload_enabled);
   EXPECT_FALSE(cfg.pairing_discovery_low_power);

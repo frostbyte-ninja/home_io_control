@@ -167,8 +167,15 @@ struct TuningConfig {
   int16_t lbt_rssi_threshold_dbm{LBT_RSSI_THRESHOLD_DBM};  ///< LBT channel-free threshold (dBm).
 
   // --- Pairing protocol ---
-  std::vector<DiscoveryCommand> pairing_discovery_commands{
-      DiscoveryCommand::DISCOVER};                                       ///< Ordered discovery commands.
+  /// Ordered discovery commands. Both are sent by default because which one a device answers
+  /// depends on whether it is already enrolled, and the hub cannot know that in advance:
+  /// an unenrolled device answers 0x28 with a 0x29, an enrolled one ignores 0x28 entirely and
+  /// answers only the authenticated 0x2A, with a 0x2B. Sending 0x28 alone — the old default —
+  /// left every already-paired device undiscoverable, which is the user-visible half of issue
+  /// #16. 0x2A is safe to broadcast: it carries an HMAC under this hub's system key, so only a
+  /// device holding that key can answer it.
+  std::vector<DiscoveryCommand> pairing_discovery_commands{DiscoveryCommand::DISCOVER,
+                                                           DiscoveryCommand::DISCOVER_SPE};
   std::vector<uint8_t> pairing_discovery_destination{0x00, 0x00, 0x00};  ///< Destination when auto=false.
   bool pairing_discovery_destination_auto{true};  ///< When true, map commands to conventional addresses.
   uint8_t pairing_discovery_payload{0};           ///< Optional payload byte (used for 0x2E).

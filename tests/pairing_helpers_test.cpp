@@ -515,9 +515,11 @@ TEST(PairingHelpers, RunDiscoveryPhase_RetriesOnNoResponse) {
   auto result = comp.pairing_engine_.run_discovery_phase_(context);
 
   EXPECT_NE(result, decisions::PairingDiscoveryDisposition::ACCEPT);
-  // Should have sent one discovery TX per attempt (3 attempts)
-  EXPECT_EQ(radio.get_send_count(), PAIRING_DISCOVERY_MAX_ATTEMPTS)
-      << "should transmit discovery frame once per retry attempt";
+  // One TX per attempt per configured command. The default list is 0x28 followed by 0x2A,
+  // because an enrolled device answers only the latter.
+  const size_t expected_sends = PAIRING_DISCOVERY_MAX_ATTEMPTS * TuningConfig{}.pairing_discovery_commands.size();
+  EXPECT_EQ(radio.get_send_count(), expected_sends)
+      << "should transmit each configured discovery command once per retry attempt";
 }
 
 TEST(PairingHelpers, RunDiscoveryPhase_SucceedsOnFirstAttempt) {
