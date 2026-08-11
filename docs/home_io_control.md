@@ -100,6 +100,34 @@ Notes:
 | SX1262 | `cs_pin`, `rst_pin`, `dio1_pin`, `busy_pin` | `fem_en_pin`, `vfem_pin`, `fem_pa_pin` | `radio_type: sx1262`, `tcxo_voltage: 1_8V` |
 | LR1121 | `cs_pin`, `rst_pin`, `dio1_pin`, `busy_pin` | — | `radio_type: lr1121`, `tcxo_voltage: 3_0V` |
 
+#### LilyGO/TTGO LoRa32 T3 v1.6.1 (SX1276)
+
+Worth spelling out because the obvious source of pin values is wrong for it. The board is
+otherwise a close match for the Heltec WiFi LoRa 32 V2 — the SPI pins are identical — so
+copying that pinout is the natural thing to do, and it produces a radio that never resets:
+
+```yaml
+spi:
+  clk_pin:
+    number: 5
+    ignore_strapping_warning: true
+  mosi_pin: 27
+  miso_pin: 19
+
+home_io_control:
+  cs_pin: 18
+  rst_pin: 23      # NOT 14 — GPIO14 is the SD card's SCK on this board
+  dio0_pin: 26
+  radio_type: sx1276
+```
+
+Unused on this board: DIO1 33, DIO2 32, OLED 21/22, SD 13/14/15/2, LED 25. Confirmed
+working, including pairing, against a Somfy Sunea io.
+
+One ESPHome quirk while you are here: `esphome: project: name:` is parsed as exactly one
+`namespace.name` pair, so a board revision cannot keep its dots — `LilyGO.LoRa32 T3 v1.6.1`
+fails validation, `LilyGO.LoRa32 T3 v161` passes.
+
 ### Radio Chip Support
 
 SX1276, SX1262, and LR1121 are all confirmed and validated on real hardware (see the [README hardware table](../README.md#hardware-requirements)). `radio_type` must always be set explicitly — there is no chip auto-detection, so an ambiguous or mis-wired chip can never be silently probed into the wrong SPI command set.
@@ -596,6 +624,7 @@ For larger working examples, see the configs already in this repo:
 - [config/heltec-wifi-lora-32-v2-all-types.yaml](../config/heltec-wifi-lora-32-v2-all-types.yaml): SX1276 Heltec LoRa32 V2 controller config without OLED support that exercises every currently supported ESPHome platform in this component: cover, light, lock, switch, and the Discover & Pair button, all with dummy device IDs ready to replace.
 - [config/heltec-wifi-lora-32-v3.yaml](../config/heltec-wifi-lora-32-v3.yaml): SX1262 Heltec WiFi LoRa32 V3/V3.2 controller config with one awning cover, a Discover & Pair button, and an OLED status display tuned for the V3 pinout and TCXO settings.
 - [config/heltec-wifi-lora-32-v3-monitor.yaml](../config/heltec-wifi-lora-32-v3-monitor.yaml): SX1262 passive monitor config for Heltec WiFi LoRa32 V3/V3.2 that keeps the radio in RX, enables `IOHOME_FRAME_LOG`, and logs parsed traffic without creating entities or exposing a pairing button.
+- [config/lilygo-t3-v161-sx1276.yaml](../config/lilygo-t3-v161-sx1276.yaml): SX1276 LilyGO/TTGO LoRa32 T3 v1.6.1 controller config with one awning cover and a Discover & Pair button. Confirmed working against a Somfy Sunea io, pairing included. Note the RST pin: GPIO23 here, not the GPIO14 the otherwise-identical Heltec V2 pinout would suggest.
 
 ## Diagnostics and Unknown Position
 
